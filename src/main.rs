@@ -1,164 +1,153 @@
-//! SigmaOS-systemd-automount — CLI over the persistent automount store.
+//! SigmaOS-systemd-automount — automount CLI.
 //!
 //! Commands:
-//!   automount add <id> <name> [kind] [detail]
-//!   automount list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   active                 list active .automount units (systemctl)
+//!   autofs                 findmnt autofs/fuse.portal mounts
+//!   units [dirs...]        scan *.automount unit files
+//!   fstab [path]           fstab entries with automount option
+//!   show <unit>            systemctl show props
+//!   where <unit>           Where= of an automount unit file
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SYSTEMD_AUTOMOUNT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/systemd-automount.db`.
+//! Env: SIGMAOS_SYSTEMCTL, SIGMAOS_FINDMNT, SIGMAOS_UNIT_DIRS.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use systemd_automount::{Automount, Event, SystemdAutomount};
+use systemd_automount::{
+    active_automounts, autofs_mounts, fstab_automounts, scan_automount_units, unit_props,
+};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-systemd-automount: {msg}");
-    ExitCode::FAILURE
+    eprintln!("sigmaos-automount: {msg}");
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-systemd-automount [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 automount add <id> <name> [kind] [detail]\n\
-         \x20 automount list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
+fn usage() -> ExitCode {
+    eprintln!("usage: sigmaos-automount <active|autofs|units|fstab|show|where> ...");
+    ExitCode::from(2)
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SYSTEMD_AUTOMOUNT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/systemd-automount.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/systemd-automount.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("systemd-automount.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
+fn default_dirs() -> Vec<PathBuf> {
+    if let Ok(d) = std::env::var("SIGMAOS_UNIT_DIRS") {
+        return d.split(':').map(PathBuf::from).collect();
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    vec![
+        PathBuf::from("/etc/systemd/system"),
+        PathBuf::from("/usr/lib/systemd/system"),
+        PathBuf::from("/lib/systemd/system"),
+    ]
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match SystemdAutomount::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "automount" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_automount(Automount {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "active" => match active_automounts() {
+            Ok(v) => {
+                if v.is_empty() {
+                    println!("no automount units");
                 }
-            }
-            Some("list") => {
-                for it in store.automounts() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+                for a in v {
+                    println!(
+                        "{:<50} {:<10} {:<10} {}",
+                        a.unit, a.active, a.sub, a.description
+                    );
                 }
+                ExitCode::SUCCESS
             }
-            _ => usage(),
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "autofs" => match autofs_mounts() {
+            Ok(v) => {
+                if v.is_empty() {
+                    println!("no autofs mounts");
                 }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
+                for m in v {
+                    println!(
+                        "{:<40} {:<15} {:<15} {}",
+                        m.target, m.fstype, m.source, m.options
+                    );
                 }
+                ExitCode::SUCCESS
             }
-            _ => usage(),
+            Err(e) => fail(e),
         },
-        "stats" => {
-            println!("automounts: {}", store.automount_count());
-            println!("events: {}", store.event_count());
+        "units" => {
+            let dirs: Vec<PathBuf> = if args.len() > 1 {
+                args[1..].iter().map(PathBuf::from).collect()
+            } else {
+                default_dirs()
+            };
+            let units = scan_automount_units(&dirs);
+            if units.is_empty() {
+                println!("no .automount units found");
+            }
+            for u in units {
+                println!(
+                    "{:<50} where={} mode={} idle={}",
+                    u.name,
+                    u.where_.as_deref().unwrap_or("-"),
+                    u.directory_mode.as_deref().unwrap_or("-"),
+                    u.timeout_idle_sec.as_deref().unwrap_or("-")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        "fstab" => {
+            let path = args.get(1).map(String::as_str).unwrap_or("/etc/fstab");
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    let v = fstab_automounts(&text);
+                    if v.is_empty() {
+                        println!("no automount fstab entries");
+                    }
+                    for e in v {
+                        println!(
+                            "{:<30} {:<30} {:<10} {}",
+                            e.spec,
+                            e.mount_point,
+                            e.fstype,
+                            e.options.join(",")
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("{path}: {e}")),
+            }
+        }
+        "show" => {
+            let Some(unit) = args.get(1) else {
+                return usage();
+            };
+            match unit_props(unit) {
+                Ok(m) => {
+                    for (k, v) in m {
+                        println!("{k}={v}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "where" => {
+            let Some(unit) = args.get(1) else {
+                return usage();
+            };
+            let dirs = default_dirs();
+            let units = scan_automount_units(&dirs);
+            match units
+                .iter()
+                .find(|u| u.name == *unit || u.where_.as_deref() == Some(unit.as_str()))
+            {
+                Some(u) => {
+                    println!("{}", u.where_.as_deref().unwrap_or(""));
+                    ExitCode::SUCCESS
+                }
+                None => fail(format!("no automount unit matching '{unit}'")),
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
