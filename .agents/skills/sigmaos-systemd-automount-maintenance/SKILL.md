@@ -1,6 +1,6 @@
 ---
 name: sigmaos-systemd-automount-maintenance
-description: Maintain SigmaOS-systemd-automount (system): systemd automount
+description: "Maintain SigmaOS-systemd-automount (system): systemd automount"
 ---
 
 # SigmaOS-systemd-automount Maintenance & Parity Skill
