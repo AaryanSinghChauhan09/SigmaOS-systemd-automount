@@ -7,7 +7,7 @@ description = "systemd automount"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-systemd-automount"]
 depends_on = []
 
 [maturity]
