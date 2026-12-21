@@ -4,7 +4,7 @@ systemd automount
 
 ## Overview
 
-`SigmaOS-systemd-automount` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-systemd-automount` — systemd automount. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
