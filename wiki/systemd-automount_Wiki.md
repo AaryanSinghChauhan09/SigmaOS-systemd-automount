@@ -4,7 +4,7 @@ systemd automount
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-systemd-automount`
 - **Maturity:** Implemented
 - **Language:** rust
 
