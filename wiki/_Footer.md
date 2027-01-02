@@ -1,0 +1,1 @@
+**SigmaOS-systemd-automount** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-systemd-automount) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-systemd-automount/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
